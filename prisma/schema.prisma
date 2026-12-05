@@ -62,6 +62,8 @@ model Gym {
   zapierOverdueWebhookUrl            String?
   zapierMembershipRequestWebhookUrl  String?
 
+  summaryCache GymSummaryCache?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -705,4 +707,24 @@ model MemberVerificationCode {
   createdAt  DateTime  @default(now())
 
   @@index([memberId, createdAt])
+}
+
+// ─── Admin gym summary cache ──────────────────────────────────────────────────
+// One row per gym, written only by lib/gymSummary refresh (read-only Stripe +
+// Seam calls). Counts and the MRR estimate are also computed live from the DB
+// by GET /api/admin/gyms/summary; the Stripe/Seam-derived fields are only ever
+// served from here. A failed refresh writes lastError and keeps prior values.
+model GymSummaryCache {
+  id               String    @id @default(cuid())
+  gymId            String    @unique
+  gym              Gym       @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  activeCount      Int       @default(0)
+  overdueCount     Int       @default(0)
+  mrrEstimateCents Int       @default(0)
+  mrrExactCents    Int?
+  foreignSubCount  Int?
+  seamStuckCount   Int?      // null for Kisi gyms / no Seam lock configured
+  refreshedAt      DateTime  // last fully successful refresh (epoch = never)
+  refreshStartedAt DateTime? // refresh claim: one in flight per gym, 5 min lease
+  lastError        String?
 }

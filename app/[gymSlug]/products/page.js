@@ -2,12 +2,13 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useParams } from 'next/navigation'
-import { Plus, Trash2, Pencil } from 'lucide-react'
+import { Plus, Trash2, Pencil, ChevronRight } from 'lucide-react'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const MEMBERSHIP_INTERVALS = [
   { value: 'week:1',  label: 'weekly',         interval: 'week',  intervalCount: 1 },
+  { value: 'week:2',  label: 'every 2 weeks',  interval: 'week',  intervalCount: 2 },
   { value: 'week:4',  label: 'every 4 weeks',  interval: 'week',  intervalCount: 4 },
   { value: 'month:1', label: 'monthly',        interval: 'month', intervalCount: 1 },
   { value: 'month:6', label: 'every 6 months', interval: 'month', intervalCount: 6 },
@@ -16,8 +17,16 @@ const MEMBERSHIP_INTERVALS = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// "week:2" → { interval: 'week', intervalCount: 2 }; null if malformed
+function parseIntervalKey(key) {
+  const [interval, count] = String(key ?? '').split(':')
+  const intervalCount = parseInt(count, 10)
+  if (!['day', 'week', 'month', 'year'].includes(interval) || !(intervalCount >= 1)) return null
+  return { value: key, label: `every ${intervalCount} ${interval}${intervalCount > 1 ? 's' : ''}`, interval, intervalCount }
+}
+
 function fmt(n) {
-  if (n == null) return '—'
+  if (n == null) return ''
   return Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 })
 }
 
@@ -57,7 +66,7 @@ function Toggle({ on, onClick, disabled }) {
     <button
       onClick={onClick}
       disabled={disabled}
-      title={on ? 'active — click to deactivate' : 'inactive — click to activate'}
+      title={on ? 'active, click to deactivate' : 'inactive, click to activate'}
       className={`w-8 h-4 rounded-full transition-colors relative shrink-0 disabled:opacity-40 ${on ? 'bg-emerald-500' : 'bg-neutral-700'}`}
     >
       <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${on ? 'left-4' : 'left-0.5'}`} />
@@ -77,7 +86,10 @@ function AddPlanModal({ initial, onSave, onClose, saving }) {
   function save() {
     if (!name.trim())               { setErr('name is required'); return }
     if (!price || Number(price) <= 0) { setErr('enter a valid price'); return }
-    const opt = MEMBERSHIP_INTERVALS.find(o => o.value === intervalKey)
+    // An intervalKey missing from MEMBERSHIP_INTERVALS (a price created in
+    // Stripe directly) falls back to the plan's own interval rather than throwing.
+    const opt = MEMBERSHIP_INTERVALS.find(o => o.value === intervalKey) ?? parseIntervalKey(intervalKey)
+    if (!opt) { setErr('choose a billing interval'); return }
     setErr(null)
     if (isEdit) {
       const priceChanged = Number(price) !== initial.amount || intervalKey !== initial.intervalKey
@@ -136,6 +148,10 @@ function AddPlanModal({ initial, onSave, onClose, saving }) {
             className="bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-neutral-500"
           >
             {MEMBERSHIP_INTERVALS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {/* the plan's own interval, when it isn't one of the standard options */}
+            {isEdit && !MEMBERSHIP_INTERVALS.some(o => o.value === initial.intervalKey) && parseIntervalKey(initial.intervalKey) && (
+              <option value={initial.intervalKey}>{parseIntervalKey(initial.intervalKey).label}</option>
+            )}
           </select>
         </div>
 
@@ -455,6 +471,171 @@ function PassesEditor({ product, onSave }) {
   )
 }
 
+// ── Layout: collapsible sections + single-line rows ──────────────────────────
+
+const SECTION_DEFAULTS = { plans: true, passes: false, coupons: false }
+
+// Open/closed per section, remembered per gym. Read after mount (never during
+// render) so the server and first client render agree.
+function useSectionState(gymSlug) {
+  const [open, setOpen] = useState(SECTION_DEFAULTS)
+  const [storageKey, setStorageKey] = useState(null)
+
+  useEffect(() => {
+    let gymKey = gymSlug
+    try {
+      const gym = JSON.parse(localStorage.getItem('ik_gym') || '{}')
+      if (gym.slug === gymSlug && gym.id) gymKey = gym.id
+    } catch {}
+    const key = `ik_products_sections:${gymKey}`
+    setStorageKey(key)
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null')
+      if (saved && typeof saved === 'object') setOpen({ ...SECTION_DEFAULTS, ...saved })
+    } catch {}
+  }, [gymSlug])
+
+  const toggle = useCallback(id => {
+    setOpen(prev => {
+      const next = { ...prev, [id]: !prev[id] }
+      try { if (storageKey) localStorage.setItem(storageKey, JSON.stringify(next)) } catch {}
+      return next
+    })
+  }, [storageKey])
+
+  return [open, toggle]
+}
+
+// Height + opacity expand/collapse (grid-rows 0fr ↔ 1fr). `invisible` once
+// closed keeps collapsed controls out of the tab order.
+function Collapse({ open, children }) {
+  return (
+    <div
+      className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${open ? 'grid-rows-[1fr] opacity-100 visible' : 'grid-rows-[0fr] opacity-0 invisible'}`}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  )
+}
+
+function Chevron({ open, size = 14 }) {
+  return (
+    <ChevronRight
+      size={size}
+      className={`shrink-0 text-neutral-500 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+    />
+  )
+}
+
+function Section({ title, count, open, onToggle, addLabel, onAdd, children }) {
+  return (
+    <section className="bg-white/[0.03] border border-white/5 rounded-xl overflow-hidden shrink-0">
+      <div
+        onClick={onToggle}
+        className="px-4 md:px-5 py-3.5 flex items-center gap-3 cursor-pointer select-none hover:bg-white/[0.02] transition-colors"
+      >
+        <button type="button" aria-expanded={open} className="flex items-center gap-2.5 flex-1 min-w-0 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-neutral-500 rounded">
+          <Chevron open={open} />
+          <span className="text-sm font-semibold text-white truncate">{title}</span>
+          {count != null && (
+            <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-400 tabular-nums">{count}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); onAdd() }}
+          className="shrink-0 flex items-center gap-1.5 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
+        >
+          <Plus size={11} />
+          {addLabel}
+        </button>
+      </div>
+      <Collapse open={open}>
+        <div className="border-t border-neutral-800">{children}</div>
+      </Collapse>
+    </section>
+  )
+}
+
+// Column templates (md and up). Below md, rows wrap into a 2-line card:
+// line 1 = name + actions, line 2 = the remaining cells.
+const COLS = {
+  plans:   'md:grid-cols-[minmax(0,1fr)_96px_104px_112px]',
+  passes:  'md:grid-cols-[minmax(0,1fr)_96px_128px_112px]',
+  coupons: 'md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_96px_88px_minmax(0,1fr)_44px]',
+}
+
+function ColumnLabels({ cols, labels }) {
+  return (
+    <div className={`hidden md:grid ${cols} gap-x-4 px-5 py-2 border-b border-neutral-800/70 text-[10px] uppercase tracking-wider text-neutral-600`}>
+      {labels.map((l, i) => <span key={i} className={`truncate ${i === labels.length - 1 ? 'text-right' : ''}`}>{l}</span>)}
+    </div>
+  )
+}
+
+// name = first cell; meta = middle cells; actions = last cell
+function Row({ cols, name, meta, actions, striped, dim, indent = false, onClick, className = '' }) {
+  return (
+    <div
+      onClick={onClick}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 md:grid ${cols} md:gap-x-4 md:min-h-[45px] px-4 md:px-5 py-2.5 hover:bg-white/5 transition-colors ${striped ? 'bg-white/[0.02]' : ''} ${className}`}
+    >
+      <div className={`order-1 md:order-none md:col-start-1 md:row-start-1 flex-1 min-w-0 ${indent ? 'pl-6' : ''} ${dim ? 'opacity-50' : ''}`}>{name}</div>
+      <div className="order-2 md:order-none shrink-0 md:col-start-[-2] md:row-start-1 flex items-center justify-end gap-2">{actions}</div>
+      <div className="order-3 basis-full h-0 md:hidden" />
+      {meta.map((m, i) => (
+        <div key={i} className={`order-4 md:order-none min-w-0 md:row-start-1 ${indent && i === 0 ? 'pl-6 md:pl-0' : ''} ${dim ? 'opacity-50' : ''}`} style={{ gridColumnStart: i + 2 }}>{m}</div>
+      ))}
+    </div>
+  )
+}
+
+// Single-line truncating cell text, full value in the title attribute
+function Cell({ children, title, className = '' }) {
+  return <span title={title ?? (typeof children === 'string' ? children : undefined)} className={`block truncate whitespace-nowrap ${className}`}>{children}</span>
+}
+
+function IconButton({ onClick, title, danger = false, disabled = false, children }) {
+  return (
+    <button
+      type="button"
+      onClick={e => { e.stopPropagation(); onClick() }}
+      disabled={disabled}
+      title={title}
+      aria-label={title}
+      className={`shrink-0 p-1.5 rounded-md text-neutral-600 disabled:opacity-40 transition-colors ${danger ? 'hover:text-rose-400 hover:bg-rose-500/10' : 'hover:text-white hover:bg-white/10'}`}
+    >
+      {children}
+    </button>
+  )
+}
+
+function SkeletonRows({ n = 3 }) {
+  return Array.from({ length: n }).map((_, i) => (
+    <div key={i} className={`flex items-center gap-4 px-5 py-3 ${i % 2 === 0 ? 'bg-white/[0.02]' : ''}`}>
+      <div className="h-3 w-40 bg-neutral-800 animate-pulse rounded" />
+      <div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" />
+      <div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" />
+    </div>
+  ))
+}
+
+function EmptyRow({ children }) {
+  return <p className="px-5 py-10 text-center text-sm text-neutral-600">{children}</p>
+}
+
+// Plans that share a Stripe product (several prices) collapse under one
+// parent row; single-price products render as a plain row. Order follows the
+// API's own order, by first appearance.
+function groupPlans(plans) {
+  const groups = new Map()
+  for (const p of plans) {
+    if (!groups.has(p.id)) groups.set(p.id, [])
+    groups.get(p.id).push(p)
+  }
+  return [...groups.values()]
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function ProductsPage() {
@@ -625,7 +806,7 @@ export default function ProductsPage() {
     // A product can have multiple active prices (e.g. Triumph's PT tiers) —
     // delete only archives this specific price, leaving sibling prices (and
     // the product's active/inactive state) untouched.
-    const label = product.priceLabel ? `${product.name} — ${product.priceLabel}` : product.name
+    const label = product.priceLabel ? `${product.name} (${product.priceLabel})` : product.name
     if (!confirm(`Permanently remove "${label}"? This can't be undone.`)) return
     setDeletingId(product.priceId)
     try {
@@ -708,6 +889,80 @@ export default function ProductsPage() {
     }
   }
 
+  // ── Layout state + row renderers (UI only; handlers above are unchanged) ──
+  const [sectionOpen, toggleSection] = useSectionState(gymSlug)
+  const [openGroups, setOpenGroups]  = useState(() => new Set())
+  const [inactiveCouponsOpen, setInactiveCouponsOpen] = useState(false)
+  const toggleGroup = id => setOpenGroups(prev => {
+    const next = new Set(prev)
+    next.has(id) ? next.delete(id) : next.add(id)
+    return next
+  })
+
+  function renderPlanRow(p, { striped, child = false }) {
+    // A child row inside a product group leads with its tier label
+    const name     = displayProductName(gymSlug, p.name)
+    const primary  = child ? (p.priceLabel ? displayLabel(p.priceLabel) : name) : name
+    const subtitle = child ? null : (p.priceLabel ? displayLabel(p.priceLabel) : null)
+    return (
+      <Row
+        key={p.priceId}
+        cols={COLS.plans}
+        striped={striped}
+        dim={!p.active}
+        indent={child}
+        name={
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className={`truncate ${child ? 'text-xs text-neutral-200' : 'text-sm text-white'}`} title={primary}>{primary}</span>
+            {subtitle && <span className="text-[11px] text-neutral-500 truncate" title={subtitle}>{subtitle}</span>}
+            {!p.active && <span className="shrink-0 text-[10px] text-neutral-500">inactive</span>}
+          </div>
+        }
+        meta={[
+          <Cell key="p" className="text-xs text-neutral-300 tabular-nums">{fmt(p.amount)}</Cell>,
+          <Cell key="i" className="text-xs text-neutral-500">{p.interval ?? 'one-time'}</Cell>,
+        ]}
+        actions={<>
+          <Toggle on={p.active} disabled={togglingId === p.priceId} onClick={() => toggleActive('membership', p, !p.active)} />
+          <IconButton title="edit" onClick={() => setEditPlan(p)}><Pencil size={13} /></IconButton>
+          <IconButton title="delete permanently" danger disabled={deletingId === p.priceId} onClick={() => deletePrice('membership', p)}><Trash2 size={13} /></IconButton>
+        </>}
+      />
+    )
+  }
+
+  function renderCouponRow(c, striped) {
+    const notes = [
+      c.oncePerCustomer && 'once per customer',
+      c.expiresAt && `expires ${fmtCouponDate(c.expiresAt).toLowerCase()}`,
+      `${c.timesRedeemed}${c.maxRedemptions ? ` / ${c.maxRedemptions}` : ''} used`,
+    ].filter(Boolean).join(' · ')
+    const appliesTo = c.restrictedProducts.length > 0 ? c.restrictedProducts.join(', ') : 'all products'
+    return (
+      <Row
+        key={c.id}
+        cols={COLS.coupons}
+        striped={striped}
+        dim={!c.active}
+        name={
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="text-sm text-white font-mono truncate" title={c.code}>{c.code}</span>
+            {!c.active && <span className="shrink-0 text-[10px] text-neutral-500">inactive</span>}
+          </div>
+        }
+        meta={[
+          <Cell key="n" className="text-xs text-neutral-500">{notes}</Cell>,
+          <Cell key="d" className="text-xs text-neutral-300">{c.discount}</Cell>,
+          <Cell key="u" className="text-xs text-neutral-500">{fmtCouponDuration(c)}</Cell>,
+          <Cell key="a" className="text-xs text-neutral-500">{appliesTo}</Cell>,
+        ]}
+        actions={c.active ? (
+          <IconButton title="deactivate" danger disabled={deactivatingId === c.id} onClick={() => deactivateCoupon(c.id)}><Trash2 size={13} /></IconButton>
+        ) : null}
+      />
+    )
+  }
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
 
@@ -716,218 +971,154 @@ export default function ProductsPage() {
         <h1 className="text-sm font-semibold text-white">products</h1>
       </header>
 
-      <main className="flex-1 min-h-0 p-5 flex flex-col gap-5">
+      <main className="flex-1 min-h-0 overflow-y-auto p-4 md:p-5 flex flex-col gap-3">
         {err ? (
           <div className="flex flex-col items-center justify-center h-48 gap-3">
             <p className="text-sm text-rose-400">{err}</p>
             <button onClick={load} className="text-xs text-neutral-400 border border-neutral-700 rounded-lg px-3 py-1.5 hover:text-white transition-colors">retry</button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1 min-h-0">
+          <>
             {/* ── Membership Plans ─────────────────────────────────────────── */}
-            <div className="bg-white/[0.03] border border-white/5 rounded-xl overflow-hidden h-full flex flex-col">
-              <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between shrink-0">
-                <p className="text-sm font-semibold text-white">membership plans</p>
-                <button
-                  onClick={() => setAddPlanOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <Plus size={11} />
-                  add plan
-                </button>
-              </div>
-              <div className="flex-1 min-h-0 overflow-y-auto">
-                <table className="w-full">
-                  <tbody>
-                    {loading ? (
-                      Array.from({ length: 3 }).map((_, i) => (
-                        <tr key={i} className={i % 2 === 0 ? 'bg-white/[0.02]' : ''}>
-                          <td className="px-5 py-3"><div className="h-3 w-36 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-20 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" /></td>
-                        </tr>
-                      ))
-                    ) : membershipPlans.length === 0 ? (
-                      <tr><td colSpan={4} className="px-5 py-12 text-center text-sm text-neutral-600">no membership plans yet — click "add plan" to get started</td></tr>
-                    ) : (
-                      membershipPlans.map((p, i) => (
-                        <tr key={p.priceId} className={`group hover:bg-white/5 transition-colors ${!p.active ? 'opacity-50' : ''} ${i % 2 === 0 ? 'bg-white/[0.02]' : ''}`}>
-                          <td className="px-5 py-3">
-                            <span className="text-sm text-white">{displayProductName(gymSlug, p.name)}</span>
-                            {p.priceLabel && <span className="block text-[11px] text-neutral-500 mt-0.5">{displayLabel(p.priceLabel)}</span>}
-                            {!p.active && <span className="ml-2 text-[10px] text-neutral-500">inactive</span>}
-                          </td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-300 tabular-nums">{fmt(p.amount)}</span></td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-500">{p.interval ?? '—'}</span></td>
-                          <td className="px-5 py-3">
-                            <div className="flex items-center justify-end gap-3">
-                              <Toggle
-                                on={p.active}
-                                disabled={togglingId === p.priceId}
-                                onClick={() => toggleActive('membership', p, !p.active)}
-                              />
-                              <button
-                                onClick={() => setEditPlan(p)}
-                                title="edit"
-                                className="p-1.5 rounded-md text-neutral-600 hover:text-white hover:bg-white/10 transition-colors"
-                              >
-                                <Pencil size={13} />
-                              </button>
-                              <button
-                                onClick={() => deletePrice('membership', p)}
-                                disabled={deletingId === p.priceId}
-                                title="delete permanently"
-                                className="p-1.5 rounded-md text-neutral-600 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 transition-colors"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <Section
+              title="membership plans"
+              count={loading ? null : membershipPlans.length}
+              open={sectionOpen.plans}
+              onToggle={() => toggleSection('plans')}
+              addLabel="add plan"
+              onAdd={() => setAddPlanOpen(true)}
+            >
+              {loading ? <SkeletonRows /> : membershipPlans.length === 0 ? (
+                <EmptyRow>no membership plans yet. click &quot;add plan&quot; to get started</EmptyRow>
+              ) : (
+                <>
+                  <ColumnLabels cols={COLS.plans} labels={['name', 'price', 'interval', '']} />
+                  {groupPlans(membershipPlans).map((group, gi) => {
+                    const striped = gi % 2 === 0
+                    if (group.length === 1) return renderPlanRow(group[0], { striped })
+                    const first   = group[0]
+                    const cheap   = group.reduce((a, b) => (b.amount < a.amount ? b : a))
+                    const isOpen  = openGroups.has(first.id)
+                    const name    = displayProductName(gymSlug, first.name)
+                    const allOff  = group.every(p => !p.active)
+                    return (
+                      <div key={`group:${first.id}`}>
+                        <Row
+                          cols={COLS.plans}
+                          striped={striped}
+                          dim={allOff}
+                          onClick={() => toggleGroup(first.id)}
+                          className="cursor-pointer select-none"
+                          name={
+                            <button type="button" aria-expanded={isOpen} className="flex items-center gap-2 min-w-0 w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-neutral-500 rounded">
+                              <Chevron open={isOpen} size={13} />
+                              <span className="text-sm text-white truncate" title={name}>{name}</span>
+                              <span className="shrink-0 text-[11px] text-neutral-500">({group.length} tiers)</span>
+                            </button>
+                          }
+                          meta={[
+                            <Cell key="p" className="text-xs text-neutral-300 tabular-nums">{`from ${fmt(cheap.amount)}`}</Cell>,
+                            <Cell key="i" className="text-xs text-neutral-500">{cheap.interval ?? ''}</Cell>,
+                          ]}
+                          actions={null}
+                        />
+                        <Collapse open={isOpen}>
+                          {group.map(p => renderPlanRow(p, { striped, child: true }))}
+                        </Collapse>
+                      </div>
+                    )
+                  })}
+                </>
+              )}
+            </Section>
 
             {/* ── Guest Pass Types ──────────────────────────────────────────── */}
-            <div className="bg-white/[0.03] border border-white/5 rounded-xl overflow-hidden h-full flex flex-col">
-              <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between shrink-0">
-                <p className="text-sm font-semibold text-white">guest pass types</p>
-                <button
-                  onClick={() => setAddPassOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <Plus size={11} />
-                  add guest pass type
-                </button>
-              </div>
-              <div className="flex-1 min-h-0 overflow-y-auto">
-                <table className="w-full">
-                  <tbody>
-                    {loading ? (
-                      Array.from({ length: 3 }).map((_, i) => (
-                        <tr key={i} className={i % 2 === 0 ? 'bg-white/[0.02]' : ''}>
-                          <td className="px-5 py-3"><div className="h-3 w-36 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-20 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" /></td>
-                        </tr>
-                      ))
-                    ) : guestPasses.length === 0 ? (
-                    <tr><td colSpan={4} className="px-5 py-12 text-center text-sm text-neutral-600">no guest pass types yet — click "add guest pass type" to get started</td></tr>
-                  ) : (
-                    guestPasses.map((p, i) => (
-                      <tr key={p.priceId} className={`group hover:bg-white/5 transition-colors ${!p.active ? 'opacity-50' : ''} ${i % 2 === 0 ? 'bg-white/[0.02]' : ''}`}>
-                        <td className="px-5 py-3">
-                          <span className="text-sm text-white">{p.name}</span>
-                          {p.priceLabel && <span className="block text-[11px] text-neutral-500 mt-0.5">{displayLabel(p.priceLabel)}</span>}
-                          {!p.active && <span className="ml-2 text-[10px] text-neutral-500">inactive</span>}
-                        </td>
-                        <td className="px-5 py-3"><span className="text-xs text-neutral-300 tabular-nums">{fmt(p.amount)}</span></td>
-                        <td className="px-5 py-3">
-                          <PassesEditor product={p} onSave={savePasses} />
-                        </td>
-                        <td className="px-5 py-3">
-                          <div className="flex items-center justify-end gap-3">
-                            <Toggle
-                              on={p.active}
-                              disabled={togglingId === p.priceId}
-                              onClick={() => toggleActive('guestPass', p, !p.active)}
-                            />
-                            <button
-                              onClick={() => setEditPass(p)}
-                              title="edit"
-                              className="p-1.5 rounded-md text-neutral-600 hover:text-white hover:bg-white/10 transition-colors"
-                            >
-                              <Pencil size={13} />
-                            </button>
-                            <button
-                              onClick={() => deletePrice('guestPass', p)}
-                              disabled={deletingId === p.priceId}
-                              title="delete permanently"
-                              className="p-1.5 rounded-md text-neutral-600 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 transition-colors"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <Section
+              title="guest pass types"
+              count={loading ? null : guestPasses.length}
+              open={sectionOpen.passes}
+              onToggle={() => toggleSection('passes')}
+              addLabel="add guest pass type"
+              onAdd={() => setAddPassOpen(true)}
+            >
+              {loading ? <SkeletonRows /> : guestPasses.length === 0 ? (
+                <EmptyRow>no guest pass types yet. click &quot;add guest pass type&quot; to get started</EmptyRow>
+              ) : (
+                <>
+                  <ColumnLabels cols={COLS.passes} labels={['name', 'price', 'passes', '']} />
+                  {guestPasses.map((p, i) => (
+                    <Row
+                      key={p.priceId}
+                      cols={COLS.passes}
+                      striped={i % 2 === 0}
+                      dim={!p.active}
+                      name={
+                        <div className="flex items-baseline gap-2 min-w-0">
+                          <span className="text-sm text-white truncate" title={p.name}>{p.name}</span>
+                          {p.priceLabel && <span className="text-[11px] text-neutral-500 truncate" title={displayLabel(p.priceLabel)}>{displayLabel(p.priceLabel)}</span>}
+                          {!p.active && <span className="shrink-0 text-[10px] text-neutral-500">inactive</span>}
+                        </div>
+                      }
+                      meta={[
+                        <Cell key="p" className="text-xs text-neutral-300 tabular-nums">{fmt(p.amount)}</Cell>,
+                        <PassesEditor key="q" product={p} onSave={savePasses} />,
+                      ]}
+                      actions={<>
+                        <Toggle on={p.active} disabled={togglingId === p.priceId} onClick={() => toggleActive('guestPass', p, !p.active)} />
+                        <IconButton title="edit" onClick={() => setEditPass(p)}><Pencil size={13} /></IconButton>
+                        <IconButton title="delete permanently" danger disabled={deletingId === p.priceId} onClick={() => deletePrice('guestPass', p)}><Trash2 size={13} /></IconButton>
+                      </>}
+                    />
+                  ))}
+                </>
+              )}
+            </Section>
 
             {/* ── Coupons ───────────────────────────────────────────────────── */}
-            <div className="bg-white/[0.03] border border-white/5 rounded-xl overflow-hidden h-full flex flex-col">
-              <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between shrink-0">
-                <p className="text-sm font-semibold text-white">coupons</p>
-                <button
-                  onClick={() => setAddCouponOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <Plus size={11} />
-                  add coupon
-                </button>
-              </div>
-              <div className="flex-1 min-h-0 overflow-y-auto">
-                {couponsErr ? (
-                  <div className="flex flex-col items-center justify-center h-32 gap-3">
-                    <p className="text-xs text-rose-400">{couponsErr}</p>
-                    <button onClick={loadCoupons} className="text-xs text-neutral-400 border border-neutral-700 rounded-lg px-3 py-1.5 hover:text-white transition-colors">retry</button>
-                  </div>
-                ) : (
-                <table className="w-full">
-                  <tbody>
-                    {couponsLoading ? (
-                      Array.from({ length: 2 }).map((_, i) => (
-                        <tr key={i} className={i % 2 === 0 ? 'bg-white/[0.02]' : ''}>
-                          <td className="px-5 py-3"><div className="h-3 w-24 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" /></td>
-                          <td className="px-5 py-3"><div className="h-3 w-16 bg-neutral-800 animate-pulse rounded" /></td>
-                        </tr>
-                      ))
-                    ) : coupons.length === 0 ? (
-                      <tr><td colSpan={7} className="px-5 py-12 text-center text-sm text-neutral-600">no coupons yet — click "add coupon" to get started</td></tr>
-                    ) : (
-                      coupons.map((c, i) => (
-                        <tr key={c.id} className={`hover:bg-white/5 transition-colors ${!c.active ? 'opacity-50' : ''} ${i % 2 === 0 ? 'bg-white/[0.02]' : ''}`}>
-                          <td className="px-5 py-3">
-                            <span className="text-sm text-white font-mono">{c.code}</span>
-                            {c.oncePerCustomer && <span className="ml-2 text-[10px] text-neutral-500">once per customer</span>}
-                            {!c.active && <span className="ml-2 text-[10px] text-neutral-500">inactive</span>}
-                          </td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-300">{c.discount}</span></td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-500">{fmtCouponDuration(c)}</span></td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-500">{c.restrictedProducts.length > 0 ? c.restrictedProducts.join(', ') : 'all products'}</span></td>
-                          <td className="px-5 py-3"><span className="text-xs text-neutral-500">{fmtCouponDate(c.expiresAt)}</span></td>
-                          <td className="px-5 py-3">
-                            <span className="text-xs text-neutral-500 tabular-nums">
-                              {c.timesRedeemed}{c.maxRedemptions ? ` / ${c.maxRedemptions}` : ''}
-                            </span>
-                          </td>
-                          <td className="px-5 py-3 text-right">
-                            {c.active && (
-                              <button
-                                onClick={() => deactivateCoupon(c.id)}
-                                disabled={deactivatingId === c.id}
-                                className="text-xs px-2.5 py-1.5 rounded-lg text-neutral-400 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 transition-colors"
-                              >
-                                {deactivatingId === c.id ? '…' : 'deactivate'}
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))
+            <Section
+              title="coupons"
+              count={couponsLoading ? null : coupons.length}
+              open={sectionOpen.coupons}
+              onToggle={() => toggleSection('coupons')}
+              addLabel="add coupon"
+              onAdd={() => setAddCouponOpen(true)}
+            >
+              {couponsErr ? (
+                <div className="flex flex-col items-center justify-center h-32 gap-3">
+                  <p className="text-xs text-rose-400">{couponsErr}</p>
+                  <button onClick={loadCoupons} className="text-xs text-neutral-400 border border-neutral-700 rounded-lg px-3 py-1.5 hover:text-white transition-colors">retry</button>
+                </div>
+              ) : couponsLoading ? <SkeletonRows n={2} /> : coupons.length === 0 ? (
+                <EmptyRow>no coupons yet. click &quot;add coupon&quot; to get started</EmptyRow>
+              ) : (() => {
+                const active   = coupons.filter(c => c.active)
+                const inactive = coupons.filter(c => !c.active)
+                return (
+                  <>
+                    <ColumnLabels cols={COLS.coupons} labels={['code', 'restrictions', 'discount', 'duration', 'applies to', '']} />
+                    {active.length === 0 && <p className="px-5 py-4 text-xs text-neutral-600">no active coupons</p>}
+                    {active.map((c, i) => renderCouponRow(c, i % 2 === 0))}
+                    {inactive.length > 0 && (
+                      <div className="border-t border-neutral-800/70">
+                        <button
+                          type="button"
+                          aria-expanded={inactiveCouponsOpen}
+                          onClick={() => setInactiveCouponsOpen(o => !o)}
+                          className="w-full flex items-center gap-2 px-4 md:px-5 py-2.5 text-xs text-neutral-500 hover:text-neutral-300 hover:bg-white/[0.02] transition-colors"
+                        >
+                          <Chevron open={inactiveCouponsOpen} size={12} />
+                          inactive ({inactive.length})
+                        </button>
+                        <Collapse open={inactiveCouponsOpen}>
+                          {inactive.map((c, i) => renderCouponRow(c, i % 2 === 0))}
+                        </Collapse>
+                      </div>
                     )}
-                  </tbody>
-                </table>
-                )}
-              </div>
-            </div>
-          </div>
+                  </>
+                )
+              })()}
+            </Section>
+          </>
         )}
       </main>
 

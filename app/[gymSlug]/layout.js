@@ -85,7 +85,7 @@ export default function GymLayout({ children }) {
     pathname === `/${gymSlug}/concessions` || pathname.startsWith(`/${gymSlug}/concessions/`) ||
     pathname === `/${gymSlug}/membership` || pathname.startsWith(`/${gymSlug}/membership/`)
   ) {
-    return <div className="min-h-screen bg-[#292929]">{children}</div>
+    return <div data-embed-root className="min-h-screen bg-[#292929]">{children}</div>
   }
 
   return <PortalLayout gymSlug={gymSlug}>{children}</PortalLayout>

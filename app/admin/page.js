@@ -1,25 +1,13 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { RefreshCw, Plus, ExternalLink, Settings, CheckCircle2, Circle, X, Eye, EyeOff, ChevronDown } from 'lucide-react'
+import { RefreshCw, Plus, X, Eye, EyeOff, ChevronDown, MoreHorizontal, AlertTriangle } from 'lucide-react'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function gymInitials(name) {
   return name.split(/\s+/).map(w => w[0] ?? '').join('').slice(0, 2).toUpperCase()
-}
-
-function StatusBadge({ on, onLabel = 'connected', offLabel = 'not connected' }) {
-  return on ? (
-    <span className="flex items-center gap-1 text-[11px] text-emerald-400">
-      <CheckCircle2 size={11} /> {onLabel}
-    </span>
-  ) : (
-    <span className="flex items-center gap-1 text-[11px] text-neutral-600">
-      <Circle size={11} /> {offLabel}
-    </span>
-  )
 }
 
 function MaskedInput({ label, value, onChange, placeholder }) {
@@ -80,56 +68,181 @@ function isValidWebhookUrl(value) {
 
 // ── Gym card ──────────────────────────────────────────────────────────────────
 
-function GymCard({ gym, onEdit, onOpenPortal }) {
-  const total = gym.active + gym.frozen + gym.canceled + gym.overdue
-  return (
-    <div className="bg-[#1c1c1c] border border-neutral-800 rounded-xl p-5 flex flex-col gap-4">
+// Integrations a gym is missing: stripe, plus whichever door-access provider
+// it uses. accessProvider is a non-null enum (default SEAM); it's only missing
+// on a just-created gym from the POST response, which is SEAM by default.
+function gymIntegrations(gym) {
+  const access = (gym.accessProvider ?? 'SEAM') === 'KISI'
+    ? { name: 'kisi', on: Boolean(gym.hasKisi) }
+    : { name: 'seam', on: Boolean(gym.hasSeam) }
+  const list    = [{ name: 'stripe', on: Boolean(gym.hasStripe) }, access]
+  return { list, missing: list.filter(i => !i.on).map(i => i.name) }
+}
 
-      {/* Header */}
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-white truncate">{gym.name.toLowerCase()}</p>
-          <p className="text-[11px] text-neutral-600 font-mono">{gym.slug}</p>
-        </div>
-      </div>
-
-      {/* Integrations */}
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-neutral-600">stripe</span>
-          <StatusBadge on={gym.hasStripe} />
-        </div>
-        {/* Door-access provider: only the one this gym uses. accessProvider is a
-            non-null enum (default SEAM); it's only missing on a just-created gym
-            from the POST response, which is SEAM by default. */}
-        {(gym.accessProvider ?? 'SEAM') === 'KISI' ? (
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-neutral-600">kisi</span>
-            <StatusBadge on={gym.hasKisi} />
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-neutral-600">seam</span>
-            <StatusBadge on={gym.hasSeam} />
-          </div>
+function GymStatus({ gym, summary }) {
+  const { list, missing } = gymIntegrations(gym)
+  if (missing.length === 0) {
+    const label = `${list.map(i => i.name).join(' + ')} connected`
+    return (
+      <span className="inline-flex items-center gap-2">
+        <span title={label} aria-label={label} className="w-2 h-2 rounded-full bg-emerald-500/70" />
+        {summary?.lastError && (
+          <span title={`last refresh failed: ${summary.lastError}`} className="text-[11px] text-amber-400/80 whitespace-nowrap">refresh failed</span>
         )}
-      </div>
+      </span>
+    )
+  }
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {missing.map(name => (
+        <span key={name} title={`${name} not connected`} className="rounded-md bg-red-500/10 px-1.5 py-0.5 text-[11px] text-red-400 whitespace-nowrap">
+          {name} ✕
+        </span>
+      ))}
+    </span>
+  )
+}
 
-      {/* Actions */}
-      <div className="flex gap-2 pt-1">
-        <button
-          onClick={() => onOpenPortal(gym)}
-          className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-white hover:bg-white/15 transition-colors"
-        >
-          <ExternalLink size={12} /> open portal
-        </button>
-        <button
-          onClick={() => onEdit(gym)}
-          className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-neutral-700 text-neutral-400 hover:text-white hover:border-neutral-600 transition-colors"
-        >
-          <Settings size={12} /> edit
-        </button>
+function RowMenu({ onEdit, onOpenPortal }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = e => { if (!ref.current?.contains(e.target)) setOpen(false) }
+    const onKey  = e => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [open])
+
+  const item = (label, fn) => (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={e => { e.stopPropagation(); setOpen(false); fn() }}
+      className="w-full text-left px-3 py-2 text-xs text-neutral-300 hover:text-white hover:bg-white/5 transition-colors whitespace-nowrap"
+    >
+      {label}
+    </button>
+  )
+
+  return (
+    <div ref={ref} className="relative" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+      <button
+        type="button"
+        aria-label="gym actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={e => { e.stopPropagation(); setOpen(o => !o) }}
+        className="p-1.5 rounded-md text-neutral-500 hover:text-white hover:bg-white/10 transition-colors"
+      >
+        <MoreHorizontal size={15} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 top-full mt-1 z-20 min-w-[180px] rounded-lg border border-neutral-800 bg-[#1c1c1c] shadow-2xl py-1">
+          {item('edit', onEdit)}
+          {item('open portal in new tab', onOpenPortal)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// One row per gym. The whole row opens the portal in this tab; the ⋯ menu doesn't.
+// Under 768px it stacks: name + menu on line 1, status on line 2.
+const GYM_COLS = 'md:grid md:grid-cols-[minmax(0,1fr)_72px_72px_128px_168px_40px] md:gap-x-4'
+
+const usd0 = cents => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+
+function timeAgo(iso) {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
+  if (m < 1)  return 'just now'
+  if (m < 60) return `${m}m ago`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`
+}
+
+// Exact MRR (from Stripe, cached) once a refresh has produced it; until then
+// the live DB estimate, marked "est."
+function MrrCell({ s }) {
+  if (!s) return <span className="text-xs text-neutral-700">·</span>
+  const asOf = s.asOf ? `stripe data as of ${timeAgo(s.asOf)}` : 'stripe data not refreshed yet'
+  if (s.mrrExactCents != null) {
+    return <span title={`${asOf}${s.mrrEstimateCents != null ? `; db estimate ${usd0(s.mrrEstimateCents)}` : ''}`} className="text-xs text-neutral-300 tabular-nums whitespace-nowrap">{usd0(s.mrrExactCents)}</span>
+  }
+  if (s.mrrEstimateCents != null) {
+    return (
+      <span title={`estimate from member prices; ${asOf}`} className="text-xs text-neutral-400 tabular-nums whitespace-nowrap">
+        {usd0(s.mrrEstimateCents)} <span className="text-[10px] text-neutral-600">est.</span>
+      </span>
+    )
+  }
+  return <span className="text-xs text-neutral-700">·</span>
+}
+
+function Stat({ value, label, warn = false }) {
+  if (value == null) return <span className="text-xs text-neutral-700">·</span>
+  return (
+    <span className={`text-xs tabular-nums whitespace-nowrap ${warn && value > 0 ? 'text-amber-400' : 'text-neutral-300'}`}>
+      {value}<span className="md:hidden text-neutral-600"> {label}</span>
+    </span>
+  )
+}
+
+function GymRow({ gym, summary, striped, onEdit, onOpenPortal }) {
+  const name = gym.name.toLowerCase()
+  return (
+    <div
+      role="link"
+      tabIndex={0}
+      onClick={() => onOpenPortal(gym)}
+      onKeyDown={e => { if (e.key === 'Enter') onOpenPortal(gym) }}
+      title={`open ${name} portal`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${GYM_COLS} px-4 md:px-5 py-3 cursor-pointer hover:bg-white/5 focus:outline-none focus-visible:bg-white/5 transition-colors ${striped ? 'bg-white/[0.02]' : ''}`}
+    >
+      <span className="order-1 md:order-none flex-1 min-w-0 truncate text-sm text-white" title={name}>{name}</span>
+      <div className="order-2 md:order-none md:col-start-6 md:row-start-1 flex justify-end">
+        <RowMenu onEdit={() => onEdit(gym)} onOpenPortal={() => onOpenPortal(gym, { newTab: true })} />
       </div>
+      <div className="order-3 basis-full h-0 md:hidden" />
+      <div className="order-4 md:order-none md:col-start-2 md:row-start-1"><Stat value={summary?.activeCount} label="members" /></div>
+      <div className="order-4 md:order-none md:col-start-3 md:row-start-1"><Stat value={summary?.overdueCount} label="overdue" warn /></div>
+      <div className="order-4 md:order-none md:col-start-4 md:row-start-1"><MrrCell s={summary} /></div>
+      <div className="order-4 md:order-none md:col-start-5 md:row-start-1 min-w-0"><GymStatus gym={gym} summary={summary} /></div>
+    </div>
+  )
+}
+
+function NeedsAttention({ gyms, summaries, onEdit }) {
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+  const issues = gyms.flatMap(g => {
+    const s = summaries[g.id]
+    return [
+      ...gymIntegrations(g).missing.map(name => ({ key: name, text: `${name} not connected` })),
+      ...(s?.seamStuckCount  > 0 ? [{ key: 'seam-stuck', text: `${plural(s.seamStuckCount, 'seam code', 'seam codes')} stuck setting for over 1h` }] : []),
+      ...(s?.foreignSubCount > 0 ? [{ key: 'foreign',    text: `${plural(s.foreignSubCount, 'subscription', 'subscriptions')} created outside ironkey (can't be changed from here)` }] : []),
+    ].map(i => ({ ...i, gym: g }))
+  })
+  if (issues.length === 0) return null
+  return (
+    <div className="mb-4 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 mb-2">
+        <AlertTriangle size={12} /> needs attention
+      </p>
+      <ul className="flex flex-col gap-1">
+        {issues.map(({ gym, key, text }) => (
+          <li key={`${gym.id}:${key}`}>
+            <button
+              type="button"
+              onClick={() => onEdit(gym)}
+              className="text-left text-xs text-amber-200/80 hover:text-amber-100 hover:underline underline-offset-2 transition-colors"
+            >
+              {gym.name.toLowerCase()}: {text}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -423,6 +536,8 @@ export default function AdminDashboard() {
   const [addModal,   setAddModal]   = useState(false)
   const [editGym,    setEditGym]    = useState(null)
   const [adminToken, setAdminToken] = useState('')
+  const [summaries,  setSummaries]  = useState({})   // gymId → summary (filled in after the list renders)
+  const [summaryAsOf, setSummaryAsOf] = useState(null)
 
   useEffect(() => {
     document.title = 'ironkey admin portal'
@@ -450,12 +565,34 @@ export default function AdminDashboard() {
 
   useEffect(() => { if (adminToken) fetchGyms() }, [adminToken, fetchGyms])
 
+  // Stats load after the list is on screen and never block it. A stale cache
+  // triggers a background refresh server-side; re-poll a few times until it lands.
+  useEffect(() => {
+    if (!adminToken || gyms.length === 0) return
+    let cancelled = false, timer = null, polls = 0
+    async function load() {
+      try {
+        const res = await fetch('/api/admin/gyms/summary', { headers: { Authorization: `Bearer ${adminToken}` } })
+        if (!res.ok || cancelled) return
+        const { summaries: list } = await res.json()
+        if (cancelled) return
+        setSummaries(Object.fromEntries(list.map(s => [s.gymId, s])))
+        const times = list.map(s => s.asOf).filter(Boolean).map(Date.parse)
+        setSummaryAsOf(times.length ? new Date(Math.min(...times)).toISOString() : null)
+        if (list.some(s => s.refreshing) && polls++ < 4) timer = setTimeout(load, 15000)
+      } catch {}
+    }
+    load()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [adminToken, gyms.length])
+
   function logout() {
     localStorage.removeItem('ik_admin_token')
     router.replace('/admin/login')
   }
 
-  async function openPortal(gym) {
+  // newTab: the ⋯ menu's "open portal in new tab"; a row click stays in this tab
+  async function openPortal(gym, { newTab = false } = {}) {
     try {
       const res  = await fetch(`/api/admin/gyms/${gym.id}/impersonate`, {
         method:  'POST',
@@ -464,13 +601,14 @@ export default function AdminDashboard() {
       const data = await res.json()
       if (!res.ok) { alert(data.error ?? 'impersonate failed'); return }
 
-      // Open in new tab via /auth/complete bridge
+      // Via the /auth/complete bridge
       const params = new URLSearchParams({
         ik_token: data.token,
         ik_gym:   JSON.stringify(data.gym),
         ik_role:  data.role,
       })
-      window.open(`/auth/complete?${params}`, '_blank')
+      if (newTab) window.open(`/auth/complete?${params}`, '_blank')
+      else        window.location.assign(`/auth/complete?${params}`)
     } catch {
       alert('could not open portal')
     }
@@ -501,7 +639,11 @@ export default function AdminDashboard() {
       <main className="max-w-6xl mx-auto px-6 py-8">
 
         {/* Toolbar */}
-        <div className="flex items-center justify-end mb-6">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-baseline gap-3 min-w-0">
+            <p className="text-sm font-semibold text-white">gyms{loading ? '' : ` (${totalGyms})`}</p>
+            {summaryAsOf && <p className="text-[11px] text-neutral-600 truncate">stripe + seam as of {timeAgo(summaryAsOf)}</p>}
+          </div>
           <button
             onClick={() => setAddModal(true)}
             className="flex items-center gap-1.5 rounded-lg bg-white text-[#1c1c1c] px-3 py-1.5 text-xs font-semibold hover:bg-neutral-200 transition-colors"
@@ -526,16 +668,29 @@ export default function AdminDashboard() {
             <button onClick={() => setAddModal(true)} className="text-xs text-neutral-400 border border-neutral-700 rounded-lg px-3 py-1.5 hover:text-white transition-colors">add the first gym</button>
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
-            {gyms.map(gym => (
-              <GymCard
-                key={gym.id}
-                gym={gym}
-                onEdit={setEditGym}
-                onOpenPortal={openPortal}
-              />
-            ))}
-          </div>
+          <>
+            <NeedsAttention gyms={gyms} summaries={summaries} onEdit={setEditGym} />
+            <div className="bg-[#1c1c1c] border border-neutral-800 rounded-xl">
+              <div className={`hidden ${GYM_COLS} px-5 py-2 border-b border-neutral-800 text-[10px] uppercase tracking-wider text-neutral-600`}>
+                <span>name</span>
+                <span>members</span>
+                <span>overdue</span>
+                <span>mrr</span>
+                <span>status</span>
+                <span className="text-right">actions</span>
+              </div>
+              {gyms.map((gym, i) => (
+                <GymRow
+                  key={gym.id}
+                  gym={gym}
+                  summary={summaries[gym.id]}
+                  striped={i % 2 === 1}
+                  onEdit={setEditGym}
+                  onOpenPortal={openPortal}
+                />
+              ))}
+            </div>
+          </>
         )}
       </main>
 

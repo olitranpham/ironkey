@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { Loader2, X } from 'lucide-react'
 import PublicPageHeader from '@/components/PublicPageHeader'
+import { useEmbedFrame } from '@/lib/useEmbedFrame'
 import { Field, SectionDivider, INPUT, SELECT, BUTTON_PRIMARY } from '@/components/PublicPageStyles'
 import { SignatureField } from '@/components/SignatureField'
 import { signatureError } from '@/lib/signature'
@@ -85,6 +86,20 @@ function fmt(n, interval, intervalCount = 1, raw = false) {
   return `${amt}${label}`
 }
 
+// Oasis Boston display, driven by the price's actual billing interval (never
+// the plan name). Biweekly memberships are shown as their 4-week total; the
+// 4-week and 6-month labels keep Oasis's existing wording; anything else
+// (monthly, yearly, ...) falls through to fmt().
+function oasisFmt(p) {
+  const usd = n => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  if (p.interval === 'week'  && p.intervalCount === 2) return `${usd(p.amount * 2)} / 4 weeks`
+  if (p.interval === 'week'  && p.intervalCount === 4) return `${usd(p.amount)} / 4 weeks`
+  if (p.interval === 'month' && p.intervalCount === 6) return `${usd(p.amount)} / 6 months`
+  return fmt(p.amount, p.interval, p.intervalCount)
+}
+
+const isBiweekly = p => p?.interval === 'week' && p?.intervalCount === 2
+
 
 // Hidden-link-gated plan — only requested from the API (and auto-selected
 // here) when the join page is loaded with ?plan=rutgers-powerlifting.
@@ -109,6 +124,9 @@ export default function JoinPage() {
   const [promotionCode,    setPromotionCode]    = useState('')
   const [error,            setError]            = useState(null)
   const [waiverOpen,          setWaiverOpen]          = useState(false)
+  // Framed: checkout URL to open from a fresh click if the automatic top-level
+  // redirect was blocked (user activation expired during the session fetch)
+  const [checkoutFallbackUrl, setCheckoutFallbackUrl] = useState(null)
   const [studentIdFile,       setStudentIdFile]       = useState(null)
   const [gradSemester,        setGradSemester]        = useState('')
   const [gradYear,            setGradYear]            = useState('')
@@ -339,26 +357,51 @@ export default function JoinPage() {
       const json = await res.json()
       if (!res.ok) throw new Error(json.error ?? 'Something went wrong')
       if (!json.url) throw new Error('No checkout URL returned — please try again.')
-      window.location.href = json.url
+      if (!framed) {
+        window.location.href = json.url
+        return
+      }
+      // Stripe Checkout refuses to render inside an iframe, so a framed join
+      // page sends the gym's whole page (top window) there instead. Browsers
+      // only allow that with recent user activation, which the session fetch
+      // can outlast: on a throw, or if we're still here after 1s, offer a
+      // button whose click is fresh activation.
+      const fallback = () => { setCheckoutFallbackUrl(json.url); setSubmitting(false) }
+      try {
+        window.top.location.href = json.url
+        setTimeout(fallback, 1000)
+      } catch {
+        fallback()
+      }
     } catch (e) {
       setError(e.message)
       setSubmitting(false)
     }
   }
 
+  // Framed on the gym's site: auto-height + no page chrome (lib/useEmbedFrame)
+  const framed = useEmbedFrame([loading, waiverOpen, error, submitting, isMinor, isStudent, checkoutFallbackUrl])
+
+  function openCheckoutInTopWindow() {
+    try { window.top.location.href = checkoutFallbackUrl }
+    catch { window.open(checkoutFallbackUrl, '_blank', 'noopener') }   // top navigation still refused: new tab
+  }
+
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#292929] flex items-center justify-center">
+      <div data-embed-root className="min-h-screen bg-[#292929] flex items-center justify-center">
         <Loader2 size={20} className="text-neutral-500 animate-spin" />
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-[#292929] flex flex-col items-center py-12 px-4">
+    <div data-embed-root className="min-h-screen bg-[#292929] flex flex-col items-center py-12 px-4">
 
-      {/* Header */}
-      <PublicPageHeader gymLogo={gymLogo} gymName={gymName} />
+      {/* Header (hidden when framed on the gym's own site) */}
+      <div data-embed-hide className="contents">
+        <PublicPageHeader gymLogo={gymLogo} gymName={gymName} />
+      </div>
 
       {/* Form card */}
       <form
@@ -647,14 +690,7 @@ export default function JoinPage() {
                   ).map(p => {
                     let displayFmt
                     if (gymSlug === 'oasis-boston') {
-                      const n = p.name.toLowerCase()
-                      if (n.includes('flex')) {
-                        displayFmt = fmt(p.amount, p.interval, p.intervalCount)
-                      } else if (n.includes('semiannual')) {
-                        displayFmt = `${Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 6 months`
-                      } else {
-                        displayFmt = `${Number(p.amount * 2).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks`
-                      }
+                      displayFmt = oasisFmt(p)
                     } else if (gymSlug === 'hydra-athletic-co' && p.name.toLowerCase().includes('pre-sale membership')) {
                       displayFmt = '$50.00 / 4 weeks'
                     } else if (gymSlug === 'hydra-athletic-co' && !p.interval) {
@@ -677,9 +713,7 @@ export default function JoinPage() {
               </div>
               {gymSlug === 'oasis-boston' && form.priceId && (() => {
                 const selected = membershipPlans.find(p => p.priceId === form.priceId)
-                if (!selected) return null
-                const n = selected.name.toLowerCase()
-                if (n.includes('flex') || n.includes('semiannual')) return null
+                if (!isBiweekly(selected)) return null
                 const biweekly = Number(selected.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
                 return (
                   <p className="text-[11px] text-neutral-500 px-0.5">
@@ -715,7 +749,7 @@ export default function JoinPage() {
                   <option value="">— none —</option>
                   {ptPlans.map(p => (
                     <option key={p.priceId} value={p.priceId}>
-                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks
+                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {oasisFmt(p)}
                     </option>
                   ))}
                 </select>
@@ -770,7 +804,7 @@ export default function JoinPage() {
                   <option value="">— none —</option>
                   {groupTrainingPlans.map(p => (
                     <option key={p.priceId} value={p.priceId}>
-                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks
+                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {oasisFmt(p)}
                     </option>
                   ))}
                 </select>
@@ -1073,19 +1107,29 @@ export default function JoinPage() {
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={submitting || membershipPlans.length === 0 || signatureMismatch || (isMinor
-            ? (!!form.guardianConfirmEmail && form.guardianEmail.trim().toLowerCase() !== form.guardianConfirmEmail.trim().toLowerCase())
-            : (!!form.confirmEmail && form.email.trim().toLowerCase() !== form.confirmEmail.trim().toLowerCase()))}
-          className={`${BUTTON_PRIMARY} mt-1`}
-        >
-          {submitting ? (
-            <><Loader2 size={15} className="animate-spin" /> redirecting to checkout…</>
-          ) : (
-            'continue to payment →'
-          )}
-        </button>
+        {checkoutFallbackUrl ? (
+          <button
+            type="button"
+            onClick={openCheckoutInTopWindow}
+            className={`${BUTTON_PRIMARY} mt-1`}
+          >
+            continue to secure checkout →
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={submitting || membershipPlans.length === 0 || signatureMismatch || (isMinor
+              ? (!!form.guardianConfirmEmail && form.guardianEmail.trim().toLowerCase() !== form.guardianConfirmEmail.trim().toLowerCase())
+              : (!!form.confirmEmail && form.email.trim().toLowerCase() !== form.confirmEmail.trim().toLowerCase()))}
+            className={`${BUTTON_PRIMARY} mt-1`}
+          >
+            {submitting ? (
+              <><Loader2 size={15} className="animate-spin" /> redirecting to checkout…</>
+            ) : (
+              'continue to payment →'
+            )}
+          </button>
+        )}
 
         <p className="text-center text-[11px] text-neutral-700">© 2026 · powered by <a href="https://ironkeyentry.com" target="_blank" rel="noopener noreferrer" className="underline"><strong>ironkey llc</strong></a></p>
 
