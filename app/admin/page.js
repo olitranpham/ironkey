@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { RefreshCw, Plus, X, Eye, EyeOff, ChevronDown, MoreHorizontal, AlertTriangle } from 'lucide-react'
+import { RefreshCw, Plus, X, Eye, EyeOff, ChevronDown, MoreHorizontal } from 'lucide-react'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -210,39 +210,6 @@ function GymRow({ gym, summary, striped, onEdit, onOpenPortal }) {
       <div className="order-4 md:order-none md:col-start-3 md:row-start-1"><Stat value={summary?.overdueCount} label="overdue" warn /></div>
       <div className="order-4 md:order-none md:col-start-4 md:row-start-1"><MrrCell s={summary} /></div>
       <div className="order-4 md:order-none md:col-start-5 md:row-start-1 min-w-0"><GymStatus gym={gym} summary={summary} /></div>
-    </div>
-  )
-}
-
-function NeedsAttention({ gyms, summaries, onEdit }) {
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
-  const issues = gyms.flatMap(g => {
-    const s = summaries[g.id]
-    return [
-      ...gymIntegrations(g).missing.map(name => ({ key: name, text: `${name} not connected` })),
-      ...(s?.seamStuckCount  > 0 ? [{ key: 'seam-stuck', text: `${plural(s.seamStuckCount, 'seam code', 'seam codes')} stuck setting for over 1h` }] : []),
-      ...(s?.foreignSubCount > 0 ? [{ key: 'foreign',    text: `${plural(s.foreignSubCount, 'subscription', 'subscriptions')} created outside ironkey (can't be changed from here)` }] : []),
-    ].map(i => ({ ...i, gym: g }))
-  })
-  if (issues.length === 0) return null
-  return (
-    <div className="mb-4 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3">
-      <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 mb-2">
-        <AlertTriangle size={12} /> needs attention
-      </p>
-      <ul className="flex flex-col gap-1">
-        {issues.map(({ gym, key, text }) => (
-          <li key={`${gym.id}:${key}`}>
-            <button
-              type="button"
-              onClick={() => onEdit(gym)}
-              className="text-left text-xs text-amber-200/80 hover:text-amber-100 hover:underline underline-offset-2 transition-colors"
-            >
-              {gym.name.toLowerCase()}: {text}
-            </button>
-          </li>
-        ))}
-      </ul>
     </div>
   )
 }
@@ -669,7 +636,6 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
-            <NeedsAttention gyms={gyms} summaries={summaries} onEdit={setEditGym} />
             <div className="bg-[#1c1c1c] border border-neutral-800 rounded-xl">
               <div className={`hidden ${GYM_COLS} px-5 py-2 border-b border-neutral-800 text-[10px] uppercase tracking-wider text-neutral-600`}>
                 <span>name</span>
