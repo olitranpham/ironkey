@@ -7,3 +7,21 @@
     font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
   }
 }
+
+/* Framed on a gym's own site (lib/useEmbedFrame sets html[data-embed]):
+   height follows content, transparent page, no outer padding, no page chrome. */
+html[data-embed],
+html[data-embed] body {
+  background: transparent !important;
+  min-height: 0 !important;
+  height: auto !important;
+  overflow: hidden;
+}
+html[data-embed] [data-embed-root] {
+  min-height: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+html[data-embed] [data-embed-hide] {
+  display: none !important;
+}
