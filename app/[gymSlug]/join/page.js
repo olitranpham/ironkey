@@ -4,7 +4,6 @@ import { useState, useEffect } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { Loader2, X } from 'lucide-react'
 import PublicPageHeader from '@/components/PublicPageHeader'
-import { useEmbedFrame } from '@/lib/useEmbedFrame'
 import { Field, SectionDivider, INPUT, SELECT, BUTTON_PRIMARY } from '@/components/PublicPageStyles'
 import { SignatureField } from '@/components/SignatureField'
 import { signatureError } from '@/lib/signature'
@@ -124,9 +123,6 @@ export default function JoinPage() {
   const [promotionCode,    setPromotionCode]    = useState('')
   const [error,            setError]            = useState(null)
   const [waiverOpen,          setWaiverOpen]          = useState(false)
-  // Framed: checkout URL to open from a fresh click if the automatic top-level
-  // redirect was blocked (user activation expired during the session fetch)
-  const [checkoutFallbackUrl, setCheckoutFallbackUrl] = useState(null)
   const [studentIdFile,       setStudentIdFile]       = useState(null)
   const [gradSemester,        setGradSemester]        = useState('')
   const [gradYear,            setGradYear]            = useState('')
@@ -357,51 +353,26 @@ export default function JoinPage() {
       const json = await res.json()
       if (!res.ok) throw new Error(json.error ?? 'Something went wrong')
       if (!json.url) throw new Error('No checkout URL returned — please try again.')
-      if (!framed) {
-        window.location.href = json.url
-        return
-      }
-      // Stripe Checkout refuses to render inside an iframe, so a framed join
-      // page sends the gym's whole page (top window) there instead. Browsers
-      // only allow that with recent user activation, which the session fetch
-      // can outlast: on a throw, or if we're still here after 1s, offer a
-      // button whose click is fresh activation.
-      const fallback = () => { setCheckoutFallbackUrl(json.url); setSubmitting(false) }
-      try {
-        window.top.location.href = json.url
-        setTimeout(fallback, 1000)
-      } catch {
-        fallback()
-      }
+      window.location.href = json.url
     } catch (e) {
       setError(e.message)
       setSubmitting(false)
     }
   }
 
-  // Framed on the gym's site: auto-height + no page chrome (lib/useEmbedFrame)
-  const framed = useEmbedFrame([loading, waiverOpen, error, submitting, isMinor, isStudent, checkoutFallbackUrl])
-
-  function openCheckoutInTopWindow() {
-    try { window.top.location.href = checkoutFallbackUrl }
-    catch { window.open(checkoutFallbackUrl, '_blank', 'noopener') }   // top navigation still refused: new tab
-  }
-
   if (loading) {
     return (
-      <div data-embed-root className="min-h-screen bg-[#292929] flex items-center justify-center">
+      <div className="min-h-screen bg-[#292929] flex items-center justify-center">
         <Loader2 size={20} className="text-neutral-500 animate-spin" />
       </div>
     )
   }
 
   return (
-    <div data-embed-root className="min-h-screen bg-[#292929] flex flex-col items-center py-12 px-4">
+    <div className="min-h-screen bg-[#292929] flex flex-col items-center py-12 px-4">
 
-      {/* Header (hidden when framed on the gym's own site) */}
-      <div data-embed-hide className="contents">
-        <PublicPageHeader gymLogo={gymLogo} gymName={gymName} />
-      </div>
+      {/* Header */}
+      <PublicPageHeader gymLogo={gymLogo} gymName={gymName} />
 
       {/* Form card */}
       <form
@@ -1107,29 +1078,19 @@ export default function JoinPage() {
           </div>
         )}
 
-        {checkoutFallbackUrl ? (
-          <button
-            type="button"
-            onClick={openCheckoutInTopWindow}
-            className={`${BUTTON_PRIMARY} mt-1`}
-          >
-            continue to secure checkout →
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={submitting || membershipPlans.length === 0 || signatureMismatch || (isMinor
-              ? (!!form.guardianConfirmEmail && form.guardianEmail.trim().toLowerCase() !== form.guardianConfirmEmail.trim().toLowerCase())
-              : (!!form.confirmEmail && form.email.trim().toLowerCase() !== form.confirmEmail.trim().toLowerCase()))}
-            className={`${BUTTON_PRIMARY} mt-1`}
-          >
-            {submitting ? (
-              <><Loader2 size={15} className="animate-spin" /> redirecting to checkout…</>
-            ) : (
-              'continue to payment →'
-            )}
-          </button>
-        )}
+        <button
+          type="submit"
+          disabled={submitting || membershipPlans.length === 0 || signatureMismatch || (isMinor
+            ? (!!form.guardianConfirmEmail && form.guardianEmail.trim().toLowerCase() !== form.guardianConfirmEmail.trim().toLowerCase())
+            : (!!form.confirmEmail && form.email.trim().toLowerCase() !== form.confirmEmail.trim().toLowerCase()))}
+          className={`${BUTTON_PRIMARY} mt-1`}
+        >
+          {submitting ? (
+            <><Loader2 size={15} className="animate-spin" /> redirecting to checkout…</>
+          ) : (
+            'continue to payment →'
+          )}
+        </button>
 
         <p className="text-center text-[11px] text-neutral-700">© 2026 · powered by <a href="https://ironkeyentry.com" target="_blank" rel="noopener noreferrer" className="underline"><strong>ironkey llc</strong></a></p>
 
