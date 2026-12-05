@@ -18,6 +18,11 @@ model Gym {
   slug      String   @unique
   timezone  String   @default("America/New_York")
 
+  // Minimum notice for staff-initiated cancels (/api/[gymSlug]/cancel). If the
+  // current period ends sooner than this, the cancel is pushed to a later
+  // period end. 0 = always cancel at the current period end.
+  cancellationNoticeDays Int @default(30)
+
   // Stripe – one customer per gym
   stripeCustomerId     String?
   stripeSecretKey      String?

@@ -43,7 +43,7 @@ export async function POST(request, { params }) {
 
     const [existing, gym] = await Promise.all([
       prisma.member.findFirst({ where: { id: memberId, gymId } }),
-      prisma.gym.findUnique({ where: { id: gymId }, select: { stripeSecretKey: true } }),
+      prisma.gym.findUnique({ where: { id: gymId }, select: { stripeSecretKey: true, cancellationNoticeDays: true } }),
     ])
 
     if (!existing) return NextResponse.json({ error: 'Member not found' }, { status: 404 })
@@ -80,10 +80,17 @@ export async function POST(request, { params }) {
 
         const sub              = await stripeClient.subscriptions.retrieve(subId)
         const nowSecs          = Math.floor(Date.now() / 1000)
-        const thirtyDaysFromNow = nowSecs + 30 * 86400
+        const noticeDays       = gym.cancellationNoticeDays ?? 30
+        const noticeCutoff = nowSecs + noticeDays * 86400
 
         let stripeParams
-        if (sub.current_period_end >= thirtyDaysFromNow) {
+        if (noticeDays === 0) {
+          // No notice period (per-gym setting) — always cancel at the end of
+          // the period already paid for; access stays until then.
+          stripeParams   = { cancel_at_period_end: true }
+          effectiveAtSecs = sub.items?.data?.[0]?.current_period_end ?? sub.current_period_end
+          console.log('[cancel] noticeDays 0 — using cancel_at_period_end:true | period_end:', effectiveAtSecs)
+        } else if (sub.current_period_end >= noticeCutoff) {
           // Period end is already 30+ days out — cancel at natural period end
           stripeParams   = { cancel_at_period_end: true }
           effectiveAtSecs = sub.current_period_end
@@ -111,7 +118,7 @@ export async function POST(request, { params }) {
             // so keep advancing full periods until it does.
             let nextEnd = sub.current_period_end
             let periodsAdvanced = 0
-            while (nextEnd < thirtyDaysFromNow) {
+            while (nextEnd < noticeCutoff) {
               nextEnd = nextBillingPeriodEnd(nextEnd, sub)
               periodsAdvanced += 1
             }
