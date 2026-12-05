@@ -8,6 +8,7 @@ import { Plus, Trash2, Pencil } from 'lucide-react'
 
 const MEMBERSHIP_INTERVALS = [
   { value: 'week:1',  label: 'weekly',         interval: 'week',  intervalCount: 1 },
+  { value: 'week:2',  label: 'every 2 weeks',  interval: 'week',  intervalCount: 2 },
   { value: 'week:4',  label: 'every 4 weeks',  interval: 'week',  intervalCount: 4 },
   { value: 'month:1', label: 'monthly',        interval: 'month', intervalCount: 1 },
   { value: 'month:6', label: 'every 6 months', interval: 'month', intervalCount: 6 },
@@ -15,6 +16,14 @@ const MEMBERSHIP_INTERVALS = [
 ]
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// "week:2" → { interval: 'week', intervalCount: 2 }; null if malformed
+function parseIntervalKey(key) {
+  const [interval, count] = String(key ?? '').split(':')
+  const intervalCount = parseInt(count, 10)
+  if (!['day', 'week', 'month', 'year'].includes(interval) || !(intervalCount >= 1)) return null
+  return { value: key, label: `every ${intervalCount} ${interval}${intervalCount > 1 ? 's' : ''}`, interval, intervalCount }
+}
 
 function fmt(n) {
   if (n == null) return '—'
@@ -77,7 +86,10 @@ function AddPlanModal({ initial, onSave, onClose, saving }) {
   function save() {
     if (!name.trim())               { setErr('name is required'); return }
     if (!price || Number(price) <= 0) { setErr('enter a valid price'); return }
-    const opt = MEMBERSHIP_INTERVALS.find(o => o.value === intervalKey)
+    // An intervalKey missing from MEMBERSHIP_INTERVALS (a price created in
+    // Stripe directly) falls back to the plan's own interval rather than throwing.
+    const opt = MEMBERSHIP_INTERVALS.find(o => o.value === intervalKey) ?? parseIntervalKey(intervalKey)
+    if (!opt) { setErr('choose a billing interval'); return }
     setErr(null)
     if (isEdit) {
       const priceChanged = Number(price) !== initial.amount || intervalKey !== initial.intervalKey
@@ -136,6 +148,10 @@ function AddPlanModal({ initial, onSave, onClose, saving }) {
             className="bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-neutral-500"
           >
             {MEMBERSHIP_INTERVALS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {/* the plan's own interval, when it isn't one of the standard options */}
+            {isEdit && !MEMBERSHIP_INTERVALS.some(o => o.value === initial.intervalKey) && parseIntervalKey(initial.intervalKey) && (
+              <option value={initial.intervalKey}>{parseIntervalKey(initial.intervalKey).label}</option>
+            )}
           </select>
         </div>
 

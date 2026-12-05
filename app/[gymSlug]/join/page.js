@@ -85,6 +85,20 @@ function fmt(n, interval, intervalCount = 1, raw = false) {
   return `${amt}${label}`
 }
 
+// Oasis Boston display, driven by the price's actual billing interval (never
+// the plan name). Biweekly memberships are shown as their 4-week total; the
+// 4-week and 6-month labels keep Oasis's existing wording; anything else
+// (monthly, yearly, ...) falls through to fmt().
+function oasisFmt(p) {
+  const usd = n => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  if (p.interval === 'week'  && p.intervalCount === 2) return `${usd(p.amount * 2)} / 4 weeks`
+  if (p.interval === 'week'  && p.intervalCount === 4) return `${usd(p.amount)} / 4 weeks`
+  if (p.interval === 'month' && p.intervalCount === 6) return `${usd(p.amount)} / 6 months`
+  return fmt(p.amount, p.interval, p.intervalCount)
+}
+
+const isBiweekly = p => p?.interval === 'week' && p?.intervalCount === 2
+
 
 // Hidden-link-gated plan — only requested from the API (and auto-selected
 // here) when the join page is loaded with ?plan=rutgers-powerlifting.
@@ -647,14 +661,7 @@ export default function JoinPage() {
                   ).map(p => {
                     let displayFmt
                     if (gymSlug === 'oasis-boston') {
-                      const n = p.name.toLowerCase()
-                      if (n.includes('flex')) {
-                        displayFmt = fmt(p.amount, p.interval, p.intervalCount)
-                      } else if (n.includes('semiannual')) {
-                        displayFmt = `${Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 6 months`
-                      } else {
-                        displayFmt = `${Number(p.amount * 2).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks`
-                      }
+                      displayFmt = oasisFmt(p)
                     } else if (gymSlug === 'hydra-athletic-co' && p.name.toLowerCase().includes('pre-sale membership')) {
                       displayFmt = '$50.00 / 4 weeks'
                     } else if (gymSlug === 'hydra-athletic-co' && !p.interval) {
@@ -677,9 +684,7 @@ export default function JoinPage() {
               </div>
               {gymSlug === 'oasis-boston' && form.priceId && (() => {
                 const selected = membershipPlans.find(p => p.priceId === form.priceId)
-                if (!selected) return null
-                const n = selected.name.toLowerCase()
-                if (n.includes('flex') || n.includes('semiannual')) return null
+                if (!isBiweekly(selected)) return null
                 const biweekly = Number(selected.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
                 return (
                   <p className="text-[11px] text-neutral-500 px-0.5">
@@ -715,7 +720,7 @@ export default function JoinPage() {
                   <option value="">— none —</option>
                   {ptPlans.map(p => (
                     <option key={p.priceId} value={p.priceId}>
-                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks
+                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {oasisFmt(p)}
                     </option>
                   ))}
                 </select>
@@ -770,7 +775,7 @@ export default function JoinPage() {
                   <option value="">— none —</option>
                   {groupTrainingPlans.map(p => (
                     <option key={p.priceId} value={p.priceId}>
-                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {Number(p.amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / 4 weeks
+                      {p.name.replace(/(\d+\s*sessions?)\s*\/\s*week/i, '$1 / week')} — {oasisFmt(p)}
                     </option>
                   ))}
                 </select>
