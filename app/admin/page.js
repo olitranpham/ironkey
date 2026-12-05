@@ -79,13 +79,16 @@ function gymIntegrations(gym) {
   return { list, missing: list.filter(i => !i.on).map(i => i.name) }
 }
 
-function GymStatus({ gym }) {
+function GymStatus({ gym, summary }) {
   const { list, missing } = gymIntegrations(gym)
   if (missing.length === 0) {
     const label = `${list.map(i => i.name).join(' + ')} connected`
     return (
-      <span title={label} aria-label={label} className="inline-flex items-center">
-        <span className="w-2 h-2 rounded-full bg-emerald-500/70" />
+      <span className="inline-flex items-center gap-2">
+        <span title={label} aria-label={label} className="w-2 h-2 rounded-full bg-emerald-500/70" />
+        {summary?.lastError && (
+          <span title={`last refresh failed: ${summary.lastError}`} className="text-[11px] text-amber-400/80 whitespace-nowrap">refresh failed</span>
+        )}
       </span>
     )
   }
@@ -148,9 +151,46 @@ function RowMenu({ onEdit, onOpenPortal }) {
 
 // One row per gym. The whole row opens the portal in this tab; the ⋯ menu doesn't.
 // Under 768px it stacks: name + menu on line 1, status on line 2.
-const GYM_COLS = 'md:grid md:grid-cols-[minmax(0,1fr)_200px_40px] md:gap-x-4'
+const GYM_COLS = 'md:grid md:grid-cols-[minmax(0,1fr)_72px_72px_128px_168px_40px] md:gap-x-4'
 
-function GymRow({ gym, striped, onEdit, onOpenPortal }) {
+const usd0 = cents => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+
+function timeAgo(iso) {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
+  if (m < 1)  return 'just now'
+  if (m < 60) return `${m}m ago`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`
+}
+
+// Exact MRR (from Stripe, cached) once a refresh has produced it; until then
+// the live DB estimate, marked "est."
+function MrrCell({ s }) {
+  if (!s) return <span className="text-xs text-neutral-700">·</span>
+  const asOf = s.asOf ? `stripe data as of ${timeAgo(s.asOf)}` : 'stripe data not refreshed yet'
+  if (s.mrrExactCents != null) {
+    return <span title={`${asOf}${s.mrrEstimateCents != null ? `; db estimate ${usd0(s.mrrEstimateCents)}` : ''}`} className="text-xs text-neutral-300 tabular-nums whitespace-nowrap">{usd0(s.mrrExactCents)}</span>
+  }
+  if (s.mrrEstimateCents != null) {
+    return (
+      <span title={`estimate from member prices; ${asOf}`} className="text-xs text-neutral-400 tabular-nums whitespace-nowrap">
+        {usd0(s.mrrEstimateCents)} <span className="text-[10px] text-neutral-600">est.</span>
+      </span>
+    )
+  }
+  return <span className="text-xs text-neutral-700">·</span>
+}
+
+function Stat({ value, label, warn = false }) {
+  if (value == null) return <span className="text-xs text-neutral-700">·</span>
+  return (
+    <span className={`text-xs tabular-nums whitespace-nowrap ${warn && value > 0 ? 'text-amber-400' : 'text-neutral-300'}`}>
+      {value}<span className="md:hidden text-neutral-600"> {label}</span>
+    </span>
+  )
+}
+
+function GymRow({ gym, summary, striped, onEdit, onOpenPortal }) {
   const name = gym.name.toLowerCase()
   return (
     <div
@@ -162,17 +202,28 @@ function GymRow({ gym, striped, onEdit, onOpenPortal }) {
       className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${GYM_COLS} px-4 md:px-5 py-3 cursor-pointer hover:bg-white/5 focus:outline-none focus-visible:bg-white/5 transition-colors ${striped ? 'bg-white/[0.02]' : ''}`}
     >
       <span className="order-1 md:order-none flex-1 min-w-0 truncate text-sm text-white" title={name}>{name}</span>
-      <div className="order-2 md:order-none md:col-start-3 md:row-start-1 flex justify-end">
+      <div className="order-2 md:order-none md:col-start-6 md:row-start-1 flex justify-end">
         <RowMenu onEdit={() => onEdit(gym)} onOpenPortal={() => onOpenPortal(gym, { newTab: true })} />
       </div>
       <div className="order-3 basis-full h-0 md:hidden" />
-      <div className="order-4 md:order-none md:col-start-2 md:row-start-1 min-w-0"><GymStatus gym={gym} /></div>
+      <div className="order-4 md:order-none md:col-start-2 md:row-start-1"><Stat value={summary?.activeCount} label="members" /></div>
+      <div className="order-4 md:order-none md:col-start-3 md:row-start-1"><Stat value={summary?.overdueCount} label="overdue" warn /></div>
+      <div className="order-4 md:order-none md:col-start-4 md:row-start-1"><MrrCell s={summary} /></div>
+      <div className="order-4 md:order-none md:col-start-5 md:row-start-1 min-w-0"><GymStatus gym={gym} summary={summary} /></div>
     </div>
   )
 }
 
-function NeedsAttention({ gyms, onEdit }) {
-  const issues = gyms.flatMap(g => gymIntegrations(g).missing.map(name => ({ gym: g, name })))
+function NeedsAttention({ gyms, summaries, onEdit }) {
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+  const issues = gyms.flatMap(g => {
+    const s = summaries[g.id]
+    return [
+      ...gymIntegrations(g).missing.map(name => ({ key: name, text: `${name} not connected` })),
+      ...(s?.seamStuckCount  > 0 ? [{ key: 'seam-stuck', text: `${plural(s.seamStuckCount, 'seam code', 'seam codes')} stuck setting for over 1h` }] : []),
+      ...(s?.foreignSubCount > 0 ? [{ key: 'foreign',    text: `${plural(s.foreignSubCount, 'subscription', 'subscriptions')} created outside ironkey (can't be changed from here)` }] : []),
+    ].map(i => ({ ...i, gym: g }))
+  })
   if (issues.length === 0) return null
   return (
     <div className="mb-4 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3">
@@ -180,14 +231,14 @@ function NeedsAttention({ gyms, onEdit }) {
         <AlertTriangle size={12} /> needs attention
       </p>
       <ul className="flex flex-col gap-1">
-        {issues.map(({ gym, name }) => (
-          <li key={`${gym.id}:${name}`}>
+        {issues.map(({ gym, key, text }) => (
+          <li key={`${gym.id}:${key}`}>
             <button
               type="button"
               onClick={() => onEdit(gym)}
               className="text-left text-xs text-amber-200/80 hover:text-amber-100 hover:underline underline-offset-2 transition-colors"
             >
-              {gym.name.toLowerCase()}: {name} not connected
+              {gym.name.toLowerCase()}: {text}
             </button>
           </li>
         ))}
@@ -485,6 +536,8 @@ export default function AdminDashboard() {
   const [addModal,   setAddModal]   = useState(false)
   const [editGym,    setEditGym]    = useState(null)
   const [adminToken, setAdminToken] = useState('')
+  const [summaries,  setSummaries]  = useState({})   // gymId → summary (filled in after the list renders)
+  const [summaryAsOf, setSummaryAsOf] = useState(null)
 
   useEffect(() => {
     document.title = 'ironkey admin portal'
@@ -511,6 +564,27 @@ export default function AdminDashboard() {
   }, [router])
 
   useEffect(() => { if (adminToken) fetchGyms() }, [adminToken, fetchGyms])
+
+  // Stats load after the list is on screen and never block it. A stale cache
+  // triggers a background refresh server-side; re-poll a few times until it lands.
+  useEffect(() => {
+    if (!adminToken || gyms.length === 0) return
+    let cancelled = false, timer = null, polls = 0
+    async function load() {
+      try {
+        const res = await fetch('/api/admin/gyms/summary', { headers: { Authorization: `Bearer ${adminToken}` } })
+        if (!res.ok || cancelled) return
+        const { summaries: list } = await res.json()
+        if (cancelled) return
+        setSummaries(Object.fromEntries(list.map(s => [s.gymId, s])))
+        const times = list.map(s => s.asOf).filter(Boolean).map(Date.parse)
+        setSummaryAsOf(times.length ? new Date(Math.min(...times)).toISOString() : null)
+        if (list.some(s => s.refreshing) && polls++ < 4) timer = setTimeout(load, 15000)
+      } catch {}
+    }
+    load()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [adminToken, gyms.length])
 
   function logout() {
     localStorage.removeItem('ik_admin_token')
@@ -566,7 +640,10 @@ export default function AdminDashboard() {
 
         {/* Toolbar */}
         <div className="flex items-center justify-between gap-3 mb-4">
-          <p className="text-sm font-semibold text-white">gyms{loading ? '' : ` (${totalGyms})`}</p>
+          <div className="flex items-baseline gap-3 min-w-0">
+            <p className="text-sm font-semibold text-white">gyms{loading ? '' : ` (${totalGyms})`}</p>
+            {summaryAsOf && <p className="text-[11px] text-neutral-600 truncate">stripe + seam as of {timeAgo(summaryAsOf)}</p>}
+          </div>
           <button
             onClick={() => setAddModal(true)}
             className="flex items-center gap-1.5 rounded-lg bg-white text-[#1c1c1c] px-3 py-1.5 text-xs font-semibold hover:bg-neutral-200 transition-colors"
@@ -592,10 +669,13 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
-            <NeedsAttention gyms={gyms} onEdit={setEditGym} />
+            <NeedsAttention gyms={gyms} summaries={summaries} onEdit={setEditGym} />
             <div className="bg-[#1c1c1c] border border-neutral-800 rounded-xl">
               <div className={`hidden ${GYM_COLS} px-5 py-2 border-b border-neutral-800 text-[10px] uppercase tracking-wider text-neutral-600`}>
                 <span>name</span>
+                <span>members</span>
+                <span>overdue</span>
+                <span>mrr</span>
                 <span>status</span>
                 <span className="text-right">actions</span>
               </div>
@@ -603,6 +683,7 @@ export default function AdminDashboard() {
                 <GymRow
                   key={gym.id}
                   gym={gym}
+                  summary={summaries[gym.id]}
                   striped={i % 2 === 1}
                   onEdit={setEditGym}
                   onOpenPortal={openPortal}
